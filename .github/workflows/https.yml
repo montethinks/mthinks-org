@@ -1,0 +1,89 @@
+name: MTHINKS HTTPS
+on: workflow_dispatch
+concurrency: mthinks-https
+permissions: {}
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main' && github.repository == 'montethinks/mthinks-org'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      pages: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        name: Validate both certificates and the homepage every minute
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for i in {1..315}; do
+            if (( i % 5 == 1 )); then
+              gh api repos/$GITHUB_REPOSITORY/pages/health --jq '.[] | [.host,.is_valid,.is_https_eligible]' || true
+              gh api repos/$GITHUB_REPOSITORY/pages --jq '.https_certificate' || true
+            fi
+            check() {
+              local url
+              url=$(curl -fsSL --proto '=https' --max-time 12 -o page -w '%{url_effective}' "https://$1/") &&
+                [[ "$url" == https://mthinks.org/ ]] &&
+                grep -q 'mailto:operations@mthinks.org' page
+            }
+            if check www.mthinks.org && check mthinks.org; then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for HTTPS at $(date -u)"
+            sleep 60
+          done
+          echo '::error::TLS validation did not complete within this watch window'
+          exit 1
+  redirect:
+    needs: watch
+    if: needs.watch.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      contents: write
+    steps:
+      - name: Enable secure redirects and verify the live result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADMIN: ${{ secrets.MTHINKS_HTTPS }}
+        run: |
+          set -eu
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/pages" --jq .cname)" = mthinks.org
+          for host in mthinks.org www.mthinks.org; do
+            test "$(curl -fsSL --proto '=https' --max-time 15 -o page -w '%{url_effective}' "https://$host/")" = https://mthinks.org/
+            grep -q 'mailto:operations@mthinks.org' page
+          done
+          if [[ "$(gh api "$repo/pages" --jq .https_enforced)" == true ]] ||
+            GH_TOKEN="${ADMIN:-$GH_TOKEN}" gh api -X PUT "$repo/pages" -F https_enforced=true; then
+            mode=server
+          else
+            mode=browser
+            gh api "$repo/contents/index.html?ref=main" > file.json
+            jq -r .content file.json | base64 -d > index.html
+            echo "67b9678b5be62986098a7000e435f8cea991e24c673957f41e55304e9a28d682  index.html" | sha256sum -c -
+            sed -i '/^<head>$/a <script>if(location.protocol==="http:" \&\& ["mthinks.org","www.mthinks.org"].includes(location.hostname)) location.replace("https://mthinks.org"+location.pathname+location.search+location.hash)</script>' index.html
+            gh api -X PUT "$repo/contents/index.html" -f branch=main -f sha="$(jq -r .sha file.json)" -f message="Upgrade HTTP visits to verified HTTPS" -f content="$(base64 -w0 index.html)" --silent
+            gh api -X POST "$repo/pages/builds" --silent || echo "Checking for an automatic build"
+          fi
+          for i in {1..35}; do
+            ok=true
+            for host in mthinks.org www.mthinks.org; do
+              url=$(curl -fsSL --max-time 12 --proto '=http,https' -o result -w '%{url_effective}' "http://$host/") || ok=false
+              grep -q 'mailto:operations@mthinks.org' result || ok=false
+              if [[ "$url" != https://mthinks.org/ ]]; then
+                [[ "$mode" == browser ]] && grep -Fq 'location.replace("https://mthinks.org"' result || ok=false
+              fi
+            done
+            if $ok; then
+              echo "Both certificates validated. Published redirect mode is $mode." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
