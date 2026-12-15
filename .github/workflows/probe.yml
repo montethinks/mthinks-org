@@ -19,6 +19,15 @@ jobs:
     outputs:
       ready: ${{ steps.check.outputs.ready }}
     steps:
+      - continue-on-error: true
+        name: Confirm access to MTHINKS Pages administration
+        env:
+          GH_TOKEN: ${{ secrets.MTHINKS_HTTPS }}
+        run: |
+          set -eu
+          test -n "$GH_TOKEN"
+          test "$(gh api repos/montethinks/mthinks-org/pages --jq .cname)" = mthinks.org
+          gh api repos/montethinks/mthinks-org/pages/health --silent
       - id: check
         name: Validate both certificates and the homepage every minute
         env:
