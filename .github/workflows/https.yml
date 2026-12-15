@@ -3,44 +3,55 @@ on: workflow_dispatch
 concurrency: mthinks-https
 permissions: {}
 jobs:
-  watch:
-    if: github.ref == 'refs/heads/main' && github.repository == 'montethinks/mthinks-org'
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
+  watch1:
     permissions:
       pages: read
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
-    steps:
-      - id: check
-        name: Validate both certificates and the homepage every minute
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          for i in {1..315}; do
-            if (( i % 5 == 1 )); then
-              gh api repos/$GITHUB_REPOSITORY/pages/health --jq '.[] | [.host,.is_valid,.is_https_eligible]' || true
-              gh api repos/$GITHUB_REPOSITORY/pages --jq '.https_certificate' || true
-            fi
-            check() {
-              local url
-              url=$(curl -fsSL --proto '=https' --max-time 12 -o page -w '%{url_effective}' "https://$1/") &&
-                [[ "$url" == https://mthinks.org/ ]] &&
-                grep -q 'mailto:operations@mthinks.org' page
-            }
-            if check www.mthinks.org && check mthinks.org; then
-              echo 'ready=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "Waiting for HTTPS at $(date -u)"
-            sleep 60
-          done
-          echo '::error::TLS validation did not complete within this watch window'
-          exit 1
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
+  watch2:
+    needs: watch1
+    if: needs.watch1.outputs.ready == 'false'
+    permissions:
+      pages: read
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
+  watch3:
+    needs: watch2
+    if: needs.watch2.outputs.ready == 'false'
+    permissions:
+      pages: read
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
+  watch4:
+    needs: watch3
+    if: needs.watch3.outputs.ready == 'false'
+    permissions:
+      pages: read
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
+  watch5:
+    needs: watch4
+    if: needs.watch4.outputs.ready == 'false'
+    permissions:
+      pages: read
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
+  watch6:
+    needs: watch5
+    if: needs.watch5.outputs.ready == 'false'
+    permissions:
+      pages: read
+    uses: ./.github/workflows/probe.yml
+    secrets:
+      MTHINKS_HTTPS: ${{ secrets.MTHINKS_HTTPS }}
   redirect:
-    needs: watch
-    if: needs.watch.outputs.ready == 'true'
+    needs: [watch1, watch2, watch3, watch4, watch5, watch6]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -53,6 +64,10 @@ jobs:
           ADMIN: ${{ secrets.MTHINKS_HTTPS }}
         run: |
           set -eu
+          if [[ "${{ contains(needs.*.outputs.ready, 'true') }}" != true ]]; then
+            echo "::error::HTTPS was not verified. No change made."
+            exit 1
+          fi
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/pages" --jq .cname)" = mthinks.org
           for host in mthinks.org www.mthinks.org; do
@@ -81,6 +96,10 @@ jobs:
               fi
             done
             if $ok; then
+              for host in www.mthinks.org mthinks.org; do
+                test "$(curl -fsSL --proto '=https' --max-time 15 -o page -w '%{url_effective}' "https://$host/")" = https://mthinks.org/
+                grep -q 'mailto:operations@mthinks.org' page
+              done
               echo "Both certificates validated. Published redirect mode is $mode." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi

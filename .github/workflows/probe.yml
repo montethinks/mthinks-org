@@ -1,0 +1,50 @@
+name: Test MTHINKS HTTPS
+on:
+  workflow_call:
+    secrets:
+      MTHINKS_HTTPS:
+        required: false
+    outputs:
+      ready:
+        value: ${{ jobs.watch.outputs.ready }}
+permissions:
+  pages: read
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main' && github.repository == 'montethinks/mthinks-org'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      pages: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        name: Validate both certificates and the homepage every minute
+        env:
+          ADMIN: ${{ secrets.MTHINKS_HTTPS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          deadline=$((SECONDS + 4 * 3600))
+          for ((i=1; SECONDS<deadline; i++)); do
+            if (( i % 5 == 1 )); then
+              if [[ -n "$ADMIN" ]]; then
+                GH_TOKEN="$ADMIN" gh api repos/$GITHUB_REPOSITORY/pages/health --jq '.[] | [.host,.is_valid,.is_https_eligible]' || true
+              fi
+              gh api repos/$GITHUB_REPOSITORY/pages --jq '.https_certificate' || true
+            fi
+            check() {
+              local url
+              url=$(curl -fsSL --proto '=https' --max-time 12 -o page -w '%{url_effective}' "https://$1/") &&
+                [[ "$url" == https://mthinks.org/ ]] &&
+                grep -q 'mailto:operations@mthinks.org' page
+            }
+            if check www.mthinks.org && check mthinks.org; then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for HTTPS at $(date -u)"
+            sleep 60
+          done
+          echo 'ready=false' >> "$GITHUB_OUTPUT"
